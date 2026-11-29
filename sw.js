@@ -1,5 +1,5 @@
 // 改動任何檔案之後，把版本號加 1（要跟 index.html 裡的 APP_VERSION 一致）
-const CACHE = 'dogpotty-v5';
+const CACHE = 'dogpotty-v6';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 // 安裝時一律繞過瀏覽器的 HTTP 快取，確保抓到最新檔案
