@@ -75,6 +75,8 @@ textarea{width:100%;height:110px;font:12px monospace;color:inherit;background:tr
 .link{border:1px solid var(--line);background:transparent;border-radius:10px;padding:6px 12px;font-size:13px}
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .msg{font-size:13px;margin-top:8px}
+.banner{background:var(--warn-bg);border:1px solid var(--warn);border-radius:14px;padding:10px 12px;margin-bottom:12px;font-size:14px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+.banner button{border:1px solid var(--warn);background:transparent;border-radius:10px;padding:6px 10px;font-size:13px;white-space:nowrap}
 .sync{font-size:12px;color:var(--mute);text-align:right}
 </style>
 </head>
@@ -83,6 +85,7 @@ textarea{width:100%;height:110px;font:12px monospace;color:inherit;background:tr
   <h1>🐶 <input id="name" class="name" type="text" maxlength="12" value="狗狗" aria-label="狗狗名字"> 的廁所紀錄</h1>
   <div class="sub">記得越多，預測越準。至少累積 5 次上廁所，預測才會出現。</div>
 
+  <div id="backupBanner"></div>
   <div id="status"></div>
 
   <section class="card">
@@ -140,6 +143,7 @@ textarea{width:100%;height:110px;font:12px monospace;color:inherit;background:tr
     <h2>備份與還原</h2>
     <div class="explain">資料只存在這支手機的 app 裡，換手機或清除資料就會消失，請定期備份。<span id="backupAge"></span></div>
     <div class="btns">
+      <button class="link" id="shareBtn" style="font-weight:700">☁️ 分享備份到雲端硬碟</button>
       <button class="link" id="dlBtn">下載 CSV</button>
       <button class="link" id="copyBtn">複製 CSV</button>
       <button class="link" id="impBtn">匯入 CSV</button>
@@ -149,6 +153,11 @@ textarea{width:100%;height:110px;font:12px monospace;color:inherit;background:tr
     <textarea id="csv" style="display:none" placeholder="貼上 CSV 內容後，按下方「確認匯入」"></textarea>
     <div class="btns"><button class="link" id="confirmImp" style="display:none">確認匯入</button></div>
     <div class="msg" id="msg"></div>
+  </section>
+
+  <section class="card">
+    <h2>儲存狀態（除錯用）</h2>
+    <div class="explain" id="diag">讀取中…</div>
   </section>
 
   <div class="sync" id="sync"></div>
@@ -265,7 +274,8 @@ function weekStats(visits, now){
 
 /* ---------- storage (IndexedDB, mirrored to localStorage) ---------- */
 const LS_KEY = 'dogpotty.v2';
-let S = {name:'狗狗', place:'spot', events:[], lastExport:0, updatedAt:0};
+let S = {name:'狗狗', place:'spot', events:[], lastExport:0, updatedAt:0, created:0, opens:0, lastOpen:0};
+let diag = {source:'無（第一次使用或資料已被清除）', persisted:null, usage:null, quota:null, prevOpen:0, writeOk:null, lastWrite:0};
 let ui = {offset:0, custom:'', armed:null};
 
 function idbOpen(){return new Promise((res,rej)=>{const r=indexedDB.open('dogpotty',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
@@ -277,9 +287,19 @@ async function loadState(){
   let a=null,b=null;
   try{ a = await idbGet('state'); }catch(e){}
   try{ const raw=localStorage.getItem(LS_KEY); if(raw) b=JSON.parse(raw); }catch(e){}
-  const best = [a,b].filter(x=>x&&Array.isArray(x.events)).sort((x,y)=>(y.updatedAt||0)-(x.updatedAt||0))[0];
-  if(best) S = Object.assign(S,best);
-  try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
+  const okA = a&&Array.isArray(a.events), okB = b&&Array.isArray(b.events);
+  const best = [okA?a:null, okB?b:null].filter(Boolean).sort((x,y)=>(y.updatedAt||0)-(x.updatedAt||0))[0];
+  if(best){
+    S = Object.assign(S,best);
+    diag.source = best===a ? 'IndexedDB' : '瀏覽器 localStorage（IndexedDB 沒有資料）';
+  }
+  try{
+    if(navigator.storage){
+      if(navigator.storage.persisted) diag.persisted = await navigator.storage.persisted();
+      if(diag.persisted===false && navigator.storage.persist) diag.persisted = await navigator.storage.persist();
+      if(navigator.storage.estimate){ const est = await navigator.storage.estimate(); diag.usage=est.usage; diag.quota=est.quota; }
+    }
+  }catch(e){}
 }
 let saveTimer=null;
 function persist(){
@@ -289,9 +309,15 @@ function persist(){
 }
 async function flush(){
   try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){}
-  try{ await idbSet('state', JSON.parse(JSON.stringify(S))); storeNote='資料存在這支手機（已儲存）'; }
-  catch(e){ storeNote='儲存失敗，請盡快下載 CSV 備份'; }
+  try{
+    await idbSet('state', JSON.parse(JSON.stringify(S)));
+    const back = await idbGet('state');           // 讀回來確認真的寫進去
+    if(back && back.updatedAt===S.updatedAt && back.events.length===S.events.length){
+      storeNote='資料存在這支手機（已儲存並驗證）'; diag.writeOk=true; diag.lastWrite=Date.now();
+    } else { storeNote='儲存後讀回的內容不一致，請盡快下載 CSV 備份'; diag.writeOk=false; }
+  }catch(e){ storeNote='儲存失敗，請盡快下載 CSV 備份'; diag.writeOk=false; }
   const el=$('sync'); if(el) el.textContent=storeNote;
+  renderDiag();
 }
 document.addEventListener('visibilitychange',()=>{ if(document.hidden) flush(); });
 
@@ -401,10 +427,49 @@ function renderBackup(){
   if(!S.lastExport) el.textContent = ' 你還沒有備份過。';
   else el.textContent = ' 上次備份：'+Math.max(0,Math.floor((Date.now()-S.lastExport)/86400000))+' 天前。';
 }
+function fmtDT(t){ if(!t) return '無'; const d=new Date(t); return (d.getMonth()+1)+'/'+d.getDate()+' '+hm(t); }
+function renderDiag(){
+  const el = $('diag'); if(!el) return;
+  const mb = n => n==null ? '？' : (n/1048576).toFixed(1)+' MB';
+  const rows = [
+    ['這是第幾次開啟', S.opens+' 次（上一次開啟：'+fmtDT(diag.prevOpen)+'）'],
+    ['資料最早建立於', fmtDT(S.created)],
+    ['這次讀到的來源', diag.source],
+    ['紀錄筆數', S.events.length+' 筆'],
+    ['瀏覽器永久儲存', diag.persisted===true ? '已授權（較不容易被自動清掉）' : diag.persisted===false ? '未授權（空間不足或被清理時可能被刪）' : '無法判斷'],
+    ['已用空間 / 上限', mb(diag.usage)+' / '+mb(diag.quota)],
+    ['最近一次寫入', diag.writeOk===null ? '尚未寫入' : (diag.writeOk ? '成功，'+fmtDT(diag.lastWrite) : '失敗')]
+  ];
+  el.innerHTML = rows.map(r=>'<div>'+r[0]+'：<b>'+r[1]+'</b></div>').join('') +
+    '<div style="margin-top:6px">重開機後如果「這是第幾次開啟」變回 1、資料最早建立時間變成剛剛，代表瀏覽器把這個網站的資料清掉了。</div>';
+}
+function renderBanner(){
+  const el = $('backupBanner'); if(!el) return;
+  const days = S.lastExport ? Math.floor((Date.now()-S.lastExport)/86400000) : null;
+  if(S.events.length>=5 && (days===null || days>=7)){
+    el.innerHTML = '<div class="banner"><span>'+(days===null ? '你還沒有備份過。' : '已經 '+days+' 天沒有備份。')+'建議現在備份一次。</span><button data-act="share">備份</button></div>';
+  } else el.innerHTML = '';
+}
 function render(){
   const now = Date.now();
-  renderStatus(now); renderControls(); renderWeek(now); renderHours(); renderList(); renderBackup();
+  renderBanner(); renderStatus(now); renderControls(); renderWeek(now); renderHours(); renderList(); renderBackup(); renderDiag();
   $('sync').textContent = storeNote;
+}
+
+async function shareBackup(){
+  const d = new Date();
+  const name = 'dog-toilet-'+d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+'.csv';
+  const file = new File(['﻿'+toCSV()], name, {type:'text/csv'});
+  try{
+    if(navigator.canShare && navigator.canShare({files:[file]})){
+      await navigator.share({files:[file], title:'狗狗廁所紀錄備份'});
+      S.lastExport = Date.now(); persist(); renderBackup(); renderBanner();
+      setMsg('已送出分享。請確認有選到「雲端硬碟」並按下儲存。');
+    } else setMsg('這個瀏覽器不支援分享檔案，請改用「下載 CSV」。');
+  }catch(err){
+    if(err && err.name==='AbortError') setMsg('已取消分享，這次不算備份。');
+    else setMsg('分享失敗，請改用「下載 CSV」。');
+  }
 }
 
 /* ---------- CSV ---------- */
@@ -444,6 +509,7 @@ window.addEventListener('appinstalled', ()=>{ $('installBtn').style.display='non
 
 document.addEventListener('click', async e=>{
   const b = e.target.closest('button'); if(!b) return;
+  if(b.dataset.act==='share' || b.id==='shareBtn') return shareBackup();
   if(b.dataset.log) return logEvent(b.dataset.log);
   if(b.dataset.place){ S.place = b.dataset.place; persist(); return render(); }
   if(b.dataset.when!==undefined){ ui.offset = b.dataset.when==='custom' ? 'custom' : Number(b.dataset.when); ui.custom=''; return renderControls(); }
@@ -488,6 +554,10 @@ document.addEventListener('input', e=>{
 
 (async function init(){
   await loadState();
+  diag.prevOpen = S.lastOpen;
+  if(!S.created) S.created = Date.now();
+  S.opens = (S.opens||0) + 1; S.lastOpen = Date.now();
+  persist();
   $('name').value = S.name;
   render();
   setInterval(()=>renderStatus(Date.now()), 30000);

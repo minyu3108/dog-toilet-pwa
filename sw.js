@@ -1,5 +1,5 @@
-// 改動 index.html 之後，把版本號加 1，手機才會更新快取
-const CACHE = 'dogpotty-v1';
+// 改動任何檔案之後，把版本號加 1，手機才會更新快取
+const CACHE = 'dogpotty-v2';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
